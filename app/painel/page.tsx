@@ -39,10 +39,13 @@ const ADMIN_MASTER_PASS = process.env.NEXT_PUBLIC_ADMIN_PASSWORD || 'tracao2026'
 const STATUS_OPTIONS = [
   'Novo',
   'Abordado',
+  'Sem Resposta',
   'Demo Enviada',
   'Em Negociação',
   'Fechado',
   'Em Produção',
+  'Suspenso',
+  'Descartado',
 ];
 
 const ARCHETYPE_OPTIONS = [
