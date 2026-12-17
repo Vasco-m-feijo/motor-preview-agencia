@@ -49,7 +49,7 @@ const STATUS_OPTIONS = [
 ];
 
 const ARCHETYPE_OPTIONS = [
-  { value: '', label: '⚡ Automático (Pelo Slug)' },
+  { value: '', label: '⚡ Automático (Pelo ramo do estabelecimento)' },
   { value: 'dark-carbon', label: '1. Dark Carbono Performance (Escuro)' },
   { value: 'editorial-pill', label: '2. Editorial Clean & Menu Pílula' },
   { value: 'bento-modern', label: '3. Bento Grid Assimétrico' },
@@ -209,6 +209,15 @@ export default function AgencyDashboard() {
     setSavingThemeSlug(null);
   }
 
+  function chooseLeadArchetype(lead: any, value: string) {
+    // Se o usuário escolheu um layout, ele fica fixo. A opção automática volta
+    // a selecionar a composição pelo ramo do estabelecimento.
+    updateLeadTheme(lead, {
+      archetype: value || null,
+      design_mode: value ? 'manual' : 'auto',
+    });
+  }
+
   function toggleBriefingDrawer(lead: any) {
     if (openBriefingFormSlug === lead.slug) {
       setOpenBriefingFormSlug(null);
@@ -236,13 +245,10 @@ export default function AgencyDashboard() {
       q4_objection:
         savedAnswers.q4_objection ||
         'Garantia no serviço, transparência no orçamento prévio e cumprimento do prazo.',
-      q5_differential:
-        savedAnswers.q5_differential ||
-        lead.ai_battlecard?.ponto_elogio ||
-        'Atendimento direto e honesto.',
-      q6_audience:
-        savedAnswers.q6_audience ||
-        `Moradores e clientes da região (${biz.address || 'Porto Alegre'}).`,
+      // Esses campos precisam vir do cliente. Não preenchemos diferenciais ou
+      // público-alvo com afirmações genéricas que poderiam não ser verdadeiras.
+      q5_differential: savedAnswers.q5_differential || '',
+      q6_audience: savedAnswers.q6_audience || '',
     });
 
     setOpenBriefingFormSlug(lead.slug);
@@ -617,6 +623,9 @@ ${briefingForm.q6_audience}
               const links = lead.outreach_messages?.whatsapp_links || {};
               const briefingMd = lead.briefing_data?.briefing_md;
               const currentTheme = lead.site_config?.theme || {};
+              const aiLayout = ARCHETYPE_OPTIONS.find(
+                (option) => option.value === currentTheme.ai_archetype
+              );
               const totalClicks = clickCounts[lead.slug] || 0;
               const cleanPhone = (biz.phone || '').toString().replace(/\D/g, '');
               const clientPin =
@@ -754,25 +763,26 @@ ${briefingForm.q6_audience}
                       <div className="flex items-center gap-1.5">
                         <Layout className="w-3.5 h-3.5 text-slate-500" />
                         <select
-                          value={currentTheme.archetype || ''}
-                          onChange={(e) =>
-                            updateLeadTheme(lead, { archetype: e.target.value || null })
-                          }
+                          value={currentTheme.design_mode === 'manual' ? currentTheme.archetype || '' : ''}
+                          onChange={(e) => chooseLeadArchetype(lead, e.target.value)}
                           className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
                         >
                           {ARCHETYPE_OPTIONS.map((arch) => (
                             <option key={arch.value} value={arch.value}>
-                              Layout: {arch.label}
+                              {arch.value === '' && aiLayout
+                                ? `Layout: ⚡ Automático (IA: ${aiLayout.label.replace(/^\d+\.\s*/, '')})`
+                                : `Layout: ${arch.label}`}
                             </option>
                           ))}
                         </select>
                       </div>
 
                       <select
-                        value={currentTheme.palette_name || ''}
+                        value={currentTheme.palette_mode === 'manual' ? currentTheme.palette_name || '' : ''}
                         onChange={(e) =>
                           updateLeadTheme(lead, {
                             palette_name: e.target.value || null,
+                            palette_mode: e.target.value ? 'manual' : 'auto',
                             custom_hex: null,
                           })
                         }
@@ -793,6 +803,7 @@ ${briefingForm.q6_audience}
                           onChange={(e) =>
                             updateLeadTheme(lead, {
                               custom_hex: e.target.value,
+                              palette_mode: 'manual',
                             })
                           }
                           className="w-5 h-5 rounded cursor-pointer border-0 p-0"
@@ -877,11 +888,12 @@ ${briefingForm.q6_audience}
                         </div>
                         <div>
                           <label className="font-bold text-slate-300 block mb-1">
-                            Serviços de Maior Lucro (1 por linha)
+                            Serviços oferecidos (1 por linha; descrição opcional após "—")
                           </label>
                           <textarea
                             rows={3}
                             value={briefingForm.q3_services}
+                            placeholder={'Ex.: Revisão preventiva — consulte disponibilidade\nTroca de óleo'}
                             onChange={(e) =>
                               setBriefingForm({ ...briefingForm, q3_services: e.target.value })
                             }
@@ -903,7 +915,7 @@ ${briefingForm.q6_audience}
                         </div>
                         <div>
                           <label className="font-bold text-slate-300 block mb-1">
-                            Principal Dúvida / Diferencial
+                            Principal dúvida ou receio dos clientes
                           </label>
                           <textarea
                             rows={3}
@@ -911,6 +923,34 @@ ${briefingForm.q6_audience}
                             onChange={(e) =>
                               setBriefingForm({ ...briefingForm, q4_objection: e.target.value })
                             }
+                            className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="font-bold text-slate-300 block mb-1">
+                            Diferencial confirmado pelo estabelecimento
+                          </label>
+                          <textarea
+                            rows={3}
+                            value={briefingForm.q5_differential}
+                            onChange={(e) =>
+                              setBriefingForm({ ...briefingForm, q5_differential: e.target.value })
+                            }
+                            placeholder="Ex.: atendimento em domicílio na região central"
+                            className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="font-bold text-slate-300 block mb-1">
+                            Público que o estabelecimento atende
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={briefingForm.q6_audience}
+                            onChange={(e) =>
+                              setBriefingForm({ ...briefingForm, q6_audience: e.target.value })
+                            }
+                            placeholder="Descreva com as palavras do estabelecimento; deixe vazio se não souber."
                             className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-white"
                           />
                         </div>
@@ -1217,7 +1257,28 @@ ${briefingForm.q6_audience}
                   )}
 
                   {/* Linha 2: AI Battlecard de Vendas */}
-                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200/80 text-xs">
+                  <div className="bg-slate-50 p-4 rounded-xl border border-slate-200/80">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                        Análise comercial do estabelecimento
+                      </span>
+                      <span className={`text-[10px] font-bold px-2 py-1 rounded-full ${
+                        bc.ai_status === 'concluida'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : bc.ai_status === 'falhou'
+                          ? 'bg-rose-100 text-rose-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}>
+                        {bc.ai_status === 'concluida'
+                          ? 'Gemini analisou este lead'
+                          : bc.ai_status === 'falhou'
+                          ? 'Análise Gemini falhou; tente novamente'
+                          : bc.ai_status === 'pendente_configurar_chave'
+                          ? 'IA pendente: configure GEMINI_API_KEY'
+                          : 'Registro antigo sem análise Gemini'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
                     <div>
                       <span className="font-bold text-emerald-700 uppercase block mb-1">
                         👏 Ponto Elogiado
@@ -1249,6 +1310,7 @@ ${briefingForm.q6_audience}
                       <p className="text-slate-700 leading-relaxed">
                         {bc.pacote_recomendado || '2. Estrutura Pro'}
                       </p>
+                    </div>
                     </div>
                   </div>
 

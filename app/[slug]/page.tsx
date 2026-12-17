@@ -25,6 +25,34 @@ const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 );
 
+/** Converte uma lista do briefing em serviços prontos para os cards da página.
+ * Cada linha pode ser apenas um nome ou "Nome — descrição". Mantemos o texto
+ * informado pelo cliente e não criamos serviços por conta própria.
+ */
+function buildBriefedServices(rawValue: unknown, phoneValue: unknown, businessName: string) {
+  const phone = String(phoneValue || '').replace(/\D/g, '');
+  const lines = String(rawValue || '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*[-*•\d.)]+\s*/, '').trim())
+    .filter(Boolean);
+
+  return lines.map((line) => {
+    const [titlePart, ...descriptionParts] = line.split(/\s+[—–|:]\s+/);
+    const title = titlePart.trim();
+    const description = descriptionParts.join(' — ').trim();
+    const message = `Olá! Encontrei ${businessName} pelo site e gostaria de informações sobre ${title}.`;
+
+    return {
+      title,
+      description: description || 'Consulte informações e disponibilidade diretamente com a equipe.',
+      whatsapp_url: phone
+        ? `https://wa.me/${phone}?text=${encodeURIComponent(message)}`
+        : '',
+      cta_text: 'Consultar pelo WhatsApp',
+    };
+  });
+}
+
 export const instant = false;
 
 const BRAND_PALETTES = [
@@ -46,7 +74,7 @@ const ARCHETYPES: LayoutArchetype[] = [
   'industrial-bold',
 ];
 
-function getDesignSystemForSlug(slug: string, savedTheme?: any) {
+function getDesignSystemForSlug(slug: string, savedTheme?: any, niche = 'servicos') {
   let sum = 0;
   for (let i = 0; i < slug.length; i++) {
     sum += slug.charCodeAt(i);
@@ -54,12 +82,28 @@ function getDesignSystemForSlug(slug: string, savedTheme?: any) {
   const autoArchetype = ARCHETYPES[sum % ARCHETYPES.length];
   const autoPalette = BRAND_PALETTES[sum % BRAND_PALETTES.length];
 
-  const chosenArchetype: LayoutArchetype =
-    savedTheme?.archetype && ARCHETYPES.includes(savedTheme.archetype)
-      ? savedTheme.archetype
-      : autoArchetype;
+  // O modo automático escolhe uma estrutura pelo ramo do negócio. O hash só
+  // distribui layouts variados entre as categorias sem especialização própria.
+  const nicheArchetypes: Partial<Record<string, LayoutArchetype>> = {
+    automotivo: 'industrial-bold',
+    comercio: 'bento-modern',
+    clinica: 'editorial-pill',
+    restaurante: 'dark-carbon',
+  };
+  const automaticArchetype = nicheArchetypes[niche] || autoArchetype;
+  const hasManualChoice = savedTheme?.design_mode === 'manual'
+    && savedTheme?.archetype
+    && ARCHETYPES.includes(savedTheme.archetype);
+  // A IA escolhe a composição quando o painel está em automático. Preferências
+  // manuais continuam tendo prioridade e a escolha antiga do hash segue como fallback.
+  const aiArchetype = ARCHETYPES.includes(savedTheme?.ai_archetype)
+    ? savedTheme.ai_archetype
+    : null;
+  const chosenArchetype: LayoutArchetype = hasManualChoice
+    ? savedTheme.archetype
+    : aiArchetype || automaticArchetype;
 
-  const matchedPalette = savedTheme?.palette_name
+  const matchedPalette = savedTheme?.palette_mode === 'manual' && savedTheme?.palette_name
     ? BRAND_PALETTES.find((p) => p.name === savedTheme.palette_name)
     : null;
 
@@ -130,14 +174,45 @@ export default async function DynamicLandingPage({ params }: { params: Promise<{
   const displayAddress = answers.q1_address || config.location?.address || biz.address;
   const displayCnpj = answers.q1_cnpj || '';
 
+  // Pacotes antigos usavam "servicos" como categoria genérica. Inferimos
+  // novamente usando a categoria pública para que recebam o layout adequado.
+  const categoryText = String(biz.category || '').toLocaleLowerCase('pt-BR');
+  const inferredNiche = /mec[aâ]nic|autope[cç]|oficina|pneus|autom[oó]ve/.test(categoryText)
+    ? 'automotivo'
+    : /com[eé]rcio|loja|mercado|varejo/.test(categoryText)
+    ? 'comercio'
+    : 'servicos';
+  const niche = config.niche_type && config.niche_type !== 'servicos' ? config.niche_type : inferredNiche;
+
   const logoUrl = brand.logo_url || '';
   const heroImageUrl = brand.hero_image_url || '';
   const ga4Id = brand.ga4_id || '';
 
-  const design = getDesignSystemForSlug(slug, config.theme);
+  const design = getDesignSystemForSlug(slug, config.theme, niche);
   const hero = config.hero || {};
-  const services = config.services || [];
-  const differentials = config.differentials || {};
+  const configuredServices = Array.isArray(config.services) ? config.services : [];
+  const briefingServices = buildBriefedServices(
+    answers.q3_services,
+    answers.q2_phone || biz.phone,
+    displayName
+  );
+  // Serviços preenchidos no briefing passam a aparecer mesmo nos pacotes antigos,
+  // cujos dados iniciais ainda não trazem uma lista de serviços.
+  const services = configuredServices.length > 0 ? configuredServices : briefingServices;
+  const configuredDifferentials = config.differentials || {};
+  const savedDifferential = String(answers.q5_differential || '').trim();
+  // Versões antigas do painel preenchiam este campo com elogios do Google ou
+  // uma frase genérica. Esses valores não são diferenciais confirmados.
+  const briefingDifferential = /^(avaliação de cliente:|atendimento direto e honesto\.)/i.test(savedDifferential)
+    ? ''
+    : savedDifferential;
+  const differentialItems = Array.isArray(configuredDifferentials.items)
+    && configuredDifferentials.items.length > 0
+    ? configuredDifferentials.items
+    : briefingDifferential
+    ? [{ title: 'O diferencial informado pela equipe', description: briefingDifferential }]
+    : [];
+  const differentials = { ...configuredDifferentials, items: differentialItems };
   const testimonials = config.testimonials || [];
   const location = config.location || {};
   const faq = config.faq || [];
@@ -158,6 +233,8 @@ export default async function DynamicLandingPage({ params }: { params: Promise<{
   const isEditorial = design.archetype === 'editorial-pill';
   const isBento = design.archetype === 'bento-modern';
   const isIndustrial = design.archetype === 'industrial-bold';
+  const firstReview = testimonials.find((review: any) => review.text?.trim());
+  const hasServices = services.length > 0;
 
   // Renderizador reutilizável da Logo ou Inicial da Marca no Header
   const renderBrandBadge = (roundedClass: string) => {
@@ -573,10 +650,14 @@ export default async function DynamicLandingPage({ params }: { params: Promise<{
       <section id="servicos" className="py-16 md:py-24 max-w-6xl mx-auto px-4">
         <div className={`mb-12 ${isIndustrial ? 'border-l-8 border-[var(--color-primary)] pl-5' : 'text-center max-w-2xl mx-auto'}`}>
           <span className="text-xs font-extrabold uppercase tracking-widest text-[var(--color-primary)]">
-            {config.niche_type === 'clinica'
+            {niche === 'clinica'
               ? 'Cuidado, Saúde & Agendamento Ágil'
-              : config.niche_type === 'restaurante'
+              : niche === 'restaurante'
               ? 'Gastronomia & Destaques da Casa'
+              : niche === 'automotivo'
+              ? 'Atendimento Automotivo & Orçamento'
+              : niche === 'comercio'
+              ? 'Conheça o Estabelecimento'
               : 'Especialidades & Atendimento Direto'}
           </span>
           <h2 className={`mt-1 text-2xl sm:text-4xl font-black ${isIndustrial ? 'uppercase' : ''}`}>
@@ -584,15 +665,53 @@ export default async function DynamicLandingPage({ params }: { params: Promise<{
           </h2>
           <p className={`mt-2 text-sm sm:text-base ${isDark ? 'text-zinc-400' : 'text-slate-600'}`}>
             {config.section_labels?.services_subtitle ||
-              (config.niche_type === 'clinica'
+              (niche === 'clinica'
                 ? 'Selecione o atendimento desejado abaixo para agendar seu horário pelo WhatsApp:'
-                : config.niche_type === 'restaurante'
+                : niche === 'restaurante'
                 ? 'Conheça os pratos mais elogiados pelos nossos clientes e faça seu pedido ou reserva:'
+                : niche === 'automotivo'
+                ? 'Converse com a equipe, descreva o que precisa e consulte disponibilidade de atendimento.'
+                : niche === 'comercio'
+                ? 'Consulte pelo WhatsApp a disponibilidade, os produtos e as informações da loja.'
                 : 'Clique na opção desejada para receber atendimento imediato pelo WhatsApp:')}
           </p>
+          {String(answers.q6_audience || '').trim() && (
+            <p className={`mt-3 text-xs font-semibold ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>
+              Atendimento voltado a: {answers.q6_audience.trim()}
+            </p>
+          )}
         </div>
 
-        {isDark ? (
+        {!hasServices ? (
+          // Sem serviços cadastrados, aproveitamos apenas informações verificadas.
+          // A disposição segue o arquétipo visual do site e evita inventar ofertas.
+          <div className={
+            isDark
+              ? 'grid grid-cols-1 lg:grid-cols-12 gap-4'
+              : isEditorial
+              ? 'grid grid-cols-1 md:grid-cols-3 gap-4'
+              : isBento
+              ? 'grid grid-cols-1 lg:grid-cols-12 gap-5'
+              : 'grid grid-cols-1 md:grid-cols-3 gap-0 border-2 border-slate-950 shadow-[7px_7px_0px_0px_rgba(15,23,42,1)]'
+          }>
+            <div className={`p-7 ${isDark ? 'lg:col-span-4 bg-zinc-900 border border-zinc-800 rounded-xl' : isEditorial ? 'bg-white rounded-3xl border border-slate-200 shadow-sm' : isBento ? 'lg:col-span-5 bg-white rounded-3xl border border-stone-200' : 'bg-white border-b-2 md:border-b-0 md:border-r-2 border-slate-950'}`}>
+              <div className="text-xs font-extrabold uppercase tracking-widest text-[var(--color-primary)]">Reputação no Google</div>
+              <div className="mt-3 flex items-baseline gap-2"><span className="text-4xl font-black">{biz.rating ?? '—'}</span><span className="text-amber-500">★</span><span className="text-sm opacity-70">/ 5</span></div>
+              <p className={`mt-2 text-sm ${isDark ? 'text-zinc-400' : 'text-slate-600'}`}>{biz.reviews_count || 0} avaliações públicas registradas no Google.</p>
+            </div>
+            <div className={`p-7 ${isDark ? 'lg:col-span-4 bg-zinc-900 border border-zinc-800 rounded-xl' : isEditorial ? 'bg-white rounded-3xl border border-slate-200 shadow-sm' : isBento ? 'lg:col-span-4 bg-[var(--color-surface)] rounded-3xl' : 'bg-white border-b-2 md:border-b-0 md:border-r-2 border-slate-950'}`}>
+              <div className="text-xs font-extrabold uppercase tracking-widest text-[var(--color-primary)]">Informações do local</div>
+              <p className={`mt-3 text-sm leading-relaxed ${isDark ? 'text-zinc-300' : 'text-slate-700'}`}>{displayAddress || 'Confirme o endereço diretamente com o estabelecimento.'}</p>
+              {openingHours.length > 0 && <p className={`mt-3 text-xs ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>{openingHours.slice(0, 2).join(' · ')}</p>}
+              {location.maps_url && <a href={location.maps_url} target="_blank" rel="noopener noreferrer" className="inline-flex mt-4 text-sm font-bold text-[var(--color-primary)]">Ver rota no Google Maps <ArrowUpRight className="w-4 h-4 ml-1" /></a>}
+            </div>
+            <div className={`p-7 ${isDark ? 'lg:col-span-4 bg-zinc-900 border border-zinc-800 rounded-xl' : isEditorial ? 'bg-[var(--color-surface)] rounded-3xl border border-slate-200' : isBento ? 'lg:col-span-3 bg-white rounded-3xl border border-stone-200' : 'bg-white'}`}>
+              <div className="text-xs font-extrabold uppercase tracking-widest text-[var(--color-primary)]">{firstReview ? 'Voz de um cliente' : 'Fale com a equipe'}</div>
+              {firstReview ? <><p className={`mt-3 text-sm leading-relaxed ${isDark ? 'text-zinc-300' : 'text-slate-700'}`}>&ldquo;{firstReview.text}&rdquo;</p><p className="mt-3 text-xs font-bold">{firstReview.author || 'Avaliação no Google'}</p></> : <p className={`mt-3 text-sm leading-relaxed ${isDark ? 'text-zinc-300' : 'text-slate-700'}`}>Consulte informações e disponibilidade diretamente pelo WhatsApp.</p>}
+              <a href={hero.cta_whatsapp_url} target="_blank" rel="noopener noreferrer" data-track="whatsapp-click" data-location="empty-services-contact" className="inline-flex items-center gap-2 mt-5 px-4 py-3 rounded-xl font-bold text-sm text-white bg-[var(--color-primary)]"><MessageCircle className="w-4 h-4" />{niche === 'automotivo' ? 'Consultar atendimento' : niche === 'comercio' ? 'Consultar a loja' : 'Falar pelo WhatsApp'}</a>
+            </div>
+          </div>
+        ) : isDark ? (
           <div className="space-y-4">
             {services.map((srv: any, idx: number) => (
               <div
@@ -611,7 +730,7 @@ export default async function DynamicLandingPage({ params }: { params: Promise<{
                   </div>
                 </div>
                 <a
-                  href={srv.whatsapp_url}
+                  href={srv.whatsapp_url || hero.cta_whatsapp_url}
                   target="_blank"
                   rel="noopener noreferrer"
                   data-track="whatsapp-click"
@@ -634,13 +753,15 @@ export default async function DynamicLandingPage({ params }: { params: Promise<{
                <div>
                   <div className="bg-slate-950 text-white px-5 py-3 flex items-center justify-between">
                     <span className="font-black text-xs uppercase tracking-widest text-[var(--color-primary)]">
-                      {config.niche_type === 'restaurante'
+                      {niche === 'restaurante'
                         ? `DESTAQUE #${idx + 1}`
-                        : config.niche_type === 'clinica'
+                        : niche === 'clinica'
                         ? `ESPECIALIDADE #${idx + 1}`
+                        : niche === 'comercio'
+                        ? `PRODUTO / ATENDIMENTO #${idx + 1}`
                         : `SERVIÇO #${idx + 1}`}
                     </span>
-                    {config.niche_type === 'clinica' || config.niche_type === 'restaurante' ? (
+                    {niche === 'clinica' || niche === 'restaurante' ? (
                       <Sparkles className="w-4 h-4 text-white/70" />
                     ) : (
                       <Wrench className="w-4 h-4 text-white/70" />
@@ -655,7 +776,7 @@ export default async function DynamicLandingPage({ params }: { params: Promise<{
                 </div>
                 <div className="p-6 pt-0">
                   <a
-                    href={srv.whatsapp_url}
+                    href={srv.whatsapp_url || hero.cta_whatsapp_url}
                     target="_blank"
                     rel="noopener noreferrer"
                     data-track="whatsapp-click"
@@ -684,7 +805,7 @@ export default async function DynamicLandingPage({ params }: { params: Promise<{
                   <p className="mt-2.5 text-sm text-slate-600 leading-relaxed">{srv.description}</p>
                 </div>
                 <a
-                  href={srv.whatsapp_url}
+                  href={srv.whatsapp_url || hero.cta_whatsapp_url}
                   target="_blank"
                   rel="noopener noreferrer"
                   data-track="whatsapp-click"
@@ -713,7 +834,7 @@ export default async function DynamicLandingPage({ params }: { params: Promise<{
       />
 
       {/* 4. DIFERENCIAIS COMPETITIVOS */}
-      <section
+      {(differentials.items || []).length > 0 && <section
         id="diferenciais"
         className={`py-16 md:py-24 border-y ${
           isDark
@@ -749,7 +870,7 @@ export default async function DynamicLandingPage({ params }: { params: Promise<{
             ))}
           </div>
         </div>
-      </section>
+      </section>}
 
       {/* 5. DEPOIMENTOS REAIS DO GOOGLE MAPS */}
       {testimonials.length > 0 && (
